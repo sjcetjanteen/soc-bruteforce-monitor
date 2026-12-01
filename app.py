@@ -13,7 +13,6 @@ STATIC_DIR = BASE_DIR / "static"
 
 app = FastAPI(title="SOC Brute-Force Monitor")
 
-# Synthetic lab accounts (PBKDF2-HMAC-SHA256)
 SALT = b"soc-lab-salt-2026"
 
 
@@ -42,6 +41,19 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS attack_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_at TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                target_user TEXT NOT NULL,
+                attempts INTEGER NOT NULL,
+                cracked_password TEXT,
+                notes TEXT
+            )
+            """
+        )
 
 
 init_db()
@@ -50,6 +62,14 @@ init_db()
 class LoginPayload(BaseModel):
     username: str
     password: str
+
+
+class RunRecord(BaseModel):
+    tool_name: str
+    target_user: str
+    attempts: int
+    cracked_password: str | None = None
+    notes: str | None = None
 
 
 @app.get("/")
@@ -87,12 +107,35 @@ def login(payload: LoginPayload, request: Request):
     return {"authenticated": authenticated}
 
 
+@app.post("/api/runs")
+def log_run(record: RunRecord):
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            INSERT INTO attack_runs (run_at, tool_name, target_user, attempts, cracked_password, notes)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                record.tool_name,
+                record.target_user,
+                record.attempts,
+                record.cracked_password,
+                record.notes,
+            ),
+        )
+    return {"saved": True}
+
+
 @app.get("/api/stats")
 def get_stats():
     with sqlite3.connect(DB_PATH) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT * FROM login_events ORDER BY id DESC LIMIT 150"
+        ).fetchall()
+        runs = conn.execute(
+            "SELECT * FROM attack_runs ORDER BY id DESC LIMIT 50"
         ).fetchall()
         totals = conn.execute(
             """
@@ -119,4 +162,5 @@ def get_stats():
         "summary": dict(totals),
         "by_user": [dict(r) for r in by_user],
         "recent": [dict(r) for r in rows],
+        "runs": [dict(r) for r in runs],
     }
